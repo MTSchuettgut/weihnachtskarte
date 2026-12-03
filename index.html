@@ -54,7 +54,7 @@
 </style>
 </head>
 <body>
-<canvas id="buehne" aria-label="Eine Mischanlage mit Silo, Förderschnecke und Weihnachtsbaum in einer Winterlandschaft"></canvas>
+<canvas id="buehne" aria-label="Eine Mischanlage mit Silo, Förderschnecke und Weihnachtsbaum in einer verschneiten Winternacht"></canvas>
 
 <div class="figur" id="figur">
   <div class="rahmen"><video id="clip" src="clip.mp4" muted loop playsinline preload="auto" aria-label="Marko Täufert winkt freundlich"></video></div>
@@ -93,315 +93,233 @@
 const MAIL_ADRESSE = "mail@mt-schuettgut.de";   // Adresse für den Rückgruß-Knopf; leer = Knopf bleibt unsichtbar
 const MAIL_BETREFF = "Weihnachtsgruß zurück";
 const MAIL_TEXT = "Guten Tag Herr Täufert,\n\nvielen Dank für Ihren Weihnachtsgruß. Ich wünsche Ihnen ebenfalls frohe Festtage und einen guten Start ins neue Jahr.\n\nBeste Grüße";
-const DURCHLAUF_SCHNECKE_S = 2.8;  // so lange braucht das Produkt durch die Schnecke
-const DAUER_BEFUELLEN_S = 9;  // so lange wird der Baum befüllt
+const T_START = 1.2;        // Sekunden, bis die erste Schneeschicht beginnt (Korn fällt vorher aus der Schnecke)
+const T_SCHICHT = 1.7;      // so lange deckt eine Schneeschicht den Baum zu
+const T_PAUSE = .55;        // Pause nach jeder Schicht (dann gehen die Kerzen an)
+const T_BIGBAG = 4.5;       // so lange laufen die Big Bags leer
 // --------------------------------------
+// Alle Positionen sind Bildpunkte im Szenenbild (941 x 1672), nicht Bildschirmpunkte.
+const BW = 941, BH = 1672;
+const AUSLAUF = {x: 546, y: 580};                    // Auslauf der Förderschnecke über dem Baum
+const SPITZE_Y = 640, BODEN_Y = 1195;                // Baumspitze, Boden
+const SCHICHTEN = [1215, 1030, 900, 780, 636];       // Schneefront: von unten nach oben, 4 Schichten
+const BAUM = {x0: 290, x1: 770, y0: 620, y1: 1215};  // Ausschnitt, in dem Gruen gegen Schnee überblendet wird
+const STERN = {x: 529, y: 620};
+const SPALT = {x0: 674, x1: 908, y0: 820, y1: 886};  // sichtbares Innere des Mischer-Trogs
+const STUTZEN = [{x: 720, y: 805, gelb: true}, {x: 830, y: 805, gelb: false}];
+// Kerzen: x, y der Kerzenspitze (dort sitzt die Flamme)
+const KERZEN_ROH = [
+  [469,706],[578,712],[459,768],[610,785],[427,815],[507,847],[631,848],[402,877],[622,910],
+  [436,965],[599,1000],[686,988],[363,993],[393,1040],[541,1058],[676,1058],[703,1062],[340,1108]];
 
 const cv = document.getElementById("buehne"), ctx = cv.getContext("2d");
 const el = id => document.getElementById(id);
 const klemme = (v, a, b) => Math.max(a, Math.min(b, v));
-let W, H, L;
-let zustand = "bereit";      // bereit -> rieselt -> fertig
-let fortschritt = 0;         // 0..1, Füllstand des Baums
-let tonAn = true;
-let mischWinkel = 0;
-const korn = [];             // Produkt aus der Förderschnecke in den Baum
-const strom2 = [];           // Produkt vom Mischer-Silo in den Mischer
-const rohr = [];             // Produkt im Auslauf und in der Schnecke
-const mix = [];              // gelbes und grünes Pulver im Mischer
-let startZeit = 0;
-let mixFuell = 0;            // Füllstand im Mischer 0..1, erst voll, dann wird gemischt
-const kerzen = [];
+const weich = v => v*v*(3 - 2*v);
+const rund = v => Math.sign(v) * Math.pow(Math.abs(v), .6);
+let W, H, dpr = 1, s = 1, x0 = 0, y0 = 0;     // s = Bildschirmpunkte je Bildpunkt, (x0,y0) = linke obere Ecke des Bildes
+let zustand = "bereit";                        // bereit -> rieselt -> fertig
+let startZeit = 0, tonAn = true;
+const korn = [], strom = [], mix = [];
 const flocken = Array.from({length: 220}, () => ({x:Math.random(), y:Math.random(), r:1+Math.random()*2.4, v:.0125+Math.random()*.0275, d:Math.random()*6, a:Math.random()*6.28, s:(Math.random()-.5)*.6}));
+const kerzen = KERZEN_ROH.map(([x, y]) => ({x, y, stufe: y > SCHICHTEN[1] ? 0 : y > SCHICHTEN[2] ? 1 : y > SCHICHTEN[3] ? 2 : 3, ph: Math.random()*6}));
+const X = x => x0 + x*s, Y = y => y0 + y*s;
 
+// ---- Bilder ----
+const bildGruen = new Image(), bildSchnee = new Image();
+let geladen = 0, rand = null;
+for (const [b, f] of [[bildGruen, "szene-gruen.jpg"], [bildSchnee, "szene-schnee.jpg"]]) {
+  b.onload = () => { if (++geladen === 2) randBauen(); }; b.src = f;
+}
+function randBauen() {   // Ränder: Randstreifen des Bildes, stark verkleinert (= weiche Farbverläufe) und gedehnt, damit die Szene bei jedem Format nahtlos aussieht
+  const w = bildGruen.naturalWidth, h = bildGruen.naturalHeight, st = 40;
+  const mk = (cw, ch, f) => { const c = document.createElement("canvas"); c.width = cw; c.height = ch; const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; f(g, cw, ch); return c; };
+  const zwischen = (src, sx, sy, sw, sh, cw, ch) => mk(cw, ch, (g, a, b) => {   // erst auf die vierfache Größe, dann auf Zielgröße: mittelt sauber
+    const m = mk(cw*4, ch*4, (g2, a2, b2) => g2.drawImage(src, sx, sy, sw, sh, 0, 0, a2, b2)); g.drawImage(m, 0, 0, a, b); });
+  rand = {
+    l: zwischen(bildGruen, 0, 0, st, h, 1, 24), r: zwischen(bildGruen, w - st, 0, st, h, 1, 24),
+    t: zwischen(bildGruen, 0, 0, w, st, 24, 1), b: zwischen(bildGruen, 0, h - st, w, st, 24, 1),
+    mitte: zwischen(bildGruen, 0, 0, w, h, 1, 24)};
+  layout();
+}
+
+// ---- Mischer ----
+function initMix() {
+  mix.length = 0;
+  for (let i = 0; i < 620; i++) {
+    const t = Math.random()*6.283, rho = .15 + Math.random()*.85;
+    mix.push({t, rho, w: .8 + Math.random()*.8, gelb: Math.cos(t) < 0, u: Math.random(), v: Math.random()});   // links gelb, rechts grün
+  }
+}
+initMix();
+
+// ---- Layout ----
+const tmp = document.createElement("canvas"), tctx = tmp.getContext("2d");
 function layout() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
   W = innerWidth; H = innerHeight;
   cv.width = W*dpr; cv.height = H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
-  // Szene endet spätestens über dem Textblock unten (damit sich beides nie überlappt)
-  const boden = Math.min(H * (W < H*.9 ? .58 : .70), H - el("gruss").offsetHeight - 10);
-  // Hauptsilo links, mit Füßen
-  const bw = klemme(Math.min(W*.24, H*.2), 50, 150), lh = H*.09, kh = bw*.5;
-  const bh = Math.max(40, Math.min(bw*1.3, boden - lh - kh - H*.09));
-  const sx = Math.max(bw*.5 + 10, W*.2), top = boden - lh - kh - bh;
-  // Mischer rechts
-  const mw = klemme(W*.25, 80, 140), mh = mw*.62, mcx = W - mw/2 - 10;
-  const mixBottom = boden - 14, mixTop = mixBottom - mh;
-  const bw2 = mw*.62, kh2 = bw2*.4;
-  const bh2 = Math.max(30, Math.min(bw2*1.1, mixTop - 10 - kh2 - H*.08)), top2 = mixTop - 10 - kh2 - bh2;
-  // Baum in der Mitte
-  const frei = (mcx - mw/2) - (sx + bw/2) - 20;
-  const tx = ((sx + bw/2) + (mcx - mw/2)) / 2;
-  const th = Math.max(80, Math.min(boden - H*.22, frei/.72, (boden-26)/1.16)), tw = th*.72;
-  const apexY = boden - th, R = Math.max(10, th*.08), ty = apexY - 2*R - 14;
-  L = {boden, bw, lh, kh, bh, sx, top, mw, mh, mcx, mixBottom, mixTop, bw2, kh2, bh2, top2, tx, th, tw, apexY, R,
-       S: {x: sx - 6, y: boden - 10}, E: {x: tx + 2, y: ty}};
-  // Kerzen: je Stufe links und rechts, an der Spitze der Stufe
-  const st = th*.08, y1 = boden - th*.68, y2 = boden - th*.36, s = klemme(th/300, .6, 1.3);
-  const stufen = [
-    {xf:.38, y:(boden-st) + .4*(y2-(boden-st)), thr:.36},
-    {xf:.31, y: y2 + .35*(y1-y2),               thr:.68},
-    {xf:.20, y: y1 + .29*(apexY-y1),            thr:1.0}];
-  kerzen.length = 0;
-  for (const u of stufen) for (const seite of [-1, 1]) kerzen.push({x: tx + seite*u.xf*tw, y: u.y, thr: u.thr, s, t: 0, ph: Math.random()*6});
+  // Boden der Szene liegt über dem Textblock unten, damit sich beides nie überlappt
+  for (let durchgang = 0; durchgang < 3; durchgang++) {   // Textbreite hängt von der Bildbreite ab, Bildgröße von der Texthöhe
+    const frei = H - el("gruss").offsetHeight - 6;
+    s = Math.max(.15, Math.min(W/BW, 480/BW, (frei - 90)/(BODEN_Y - 270)));     // Karte höchstens 480 breit
+    x0 = (W - BW*s)/2; y0 = frei - BODEN_Y*s;
+    const rd = Math.max(0, Math.min(x0, (W - 360)/2));                          // Text nie schmaler als 360
+    el("gruss").style.left = el("gruss").style.right = rd + "px";
+  }
+  tmp.width = Math.ceil((BAUM.x1 - BAUM.x0)*s*dpr); tmp.height = Math.ceil((BAUM.y1 - BAUM.y0)*s*dpr);
+  titelLayout();
 }
 function titelBauen() {
   let i = 0;
   el("titel").innerHTML = ["Frohe", "Weihnachten!"].map(w => "<div>" + [...w].map(c => '<span class="b" style="--i:' + (i++) + '">' + c + "</span>").join("") + "</div>").join("");
 }
-function titelLayout() {   // Platz oberhalb der Silos, links neben dem Clip
-  const figB = Math.min(Math.max(92, W*.22), 130), frei = W - 16 - figB - 24;
-  const hoehe = Math.max(40, Math.min(L.top - L.bw*.22, L.E.y) - 28);
-  el("titel").style.fontSize = Math.max(18, Math.min(frei/5.6, hoehe/2.1, 60)) + "px";
+function titelLayout() {   // Titel links oben im Bild, Clip rechts oben im Bild
+  const figB = Math.min(Math.max(92, W*.22), 130), randL = Math.max(0, x0), randR = Math.max(0, W - (x0 + BW*s));
+  const breite = BW*s - 32 - figB - 24, hoehe = Math.max(40, Y(270) - 28);
+  el("titel").style.left = (randL + 16) + "px";
+  el("titel").style.fontSize = Math.max(18, Math.min(breite/5.6, hoehe/2.1, 60)) + "px";
+  el("figur").style.right = Math.max(12, randR + 12) + "px";
 }
-addEventListener("resize", () => { layout(); titelLayout(); }); layout(); titelBauen(); titelLayout();
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { layout(); titelLayout(); });
+addEventListener("resize", layout); titelBauen(); layout();
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(layout);
 
-function silo(x, top, bw, bh, kh, farbe, kante) {
-  ctx.fillStyle = farbe; ctx.strokeStyle = kante; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.rect(x-bw/2, top, bw, bh); ctx.fill(); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(x-bw/2, top+bh); ctx.lineTo(x+bw/2, top+bh);
-  ctx.lineTo(x+bw*.08, top+bh+kh); ctx.lineTo(x-bw*.08, top+bh+kh); ctx.closePath(); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = kante; ctx.beginPath(); ctx.moveTo(x-bw/2-3, top); ctx.lineTo(x, top-bw*.22); ctx.lineTo(x+bw/2+3, top); ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = "rgba(255,255,255,.25)"; ctx.lineWidth = 1;
-  for (let i = 1; i < 4; i++) { const yy = top + bh*i/4; ctx.beginPath(); ctx.moveTo(x-bw/2, yy); ctx.lineTo(x+bw/2, yy); ctx.stroke(); }
-}
-
-function fuesse(x, yOben, bw, boden) {
-  ctx.strokeStyle = "#51698a"; ctx.lineWidth = Math.max(3, bw*.05);
-  for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + s*bw*.4, yOben); ctx.lineTo(x + s*bw*.46, boden); ctx.stroke(); }
-  ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x - bw*.4, yOben + (boden-yOben)*.25); ctx.lineTo(x + bw*.46, boden - (boden-yOben)*.35);
-  ctx.moveTo(x + bw*.4, yOben + (boden-yOben)*.25); ctx.lineTo(x - bw*.46, boden - (boden-yOben)*.35); ctx.stroke();
-  ctx.fillStyle = "#3f5373"; for (const s of [-1, 1]) ctx.fillRect(x + s*bw*.46 - 6, boden-4, 12, 4);
-}
-
-function baum(cx, basis, th, tw) {
-  const y1 = basis - th*.68, y2 = basis - th*.36, st = th*.08, apex = basis - th;
-  ctx.beginPath(); ctx.moveTo(cx, apex);
-  ctx.lineTo(cx+tw*.28, y1); ctx.lineTo(cx+tw*.14, y1);
-  ctx.lineTo(cx+tw*.40, y2); ctx.lineTo(cx+tw*.20, y2);
-  ctx.lineTo(cx+tw*.50, basis-st); ctx.lineTo(cx+tw*.07, basis-st); ctx.lineTo(cx+tw*.07, basis);
-  ctx.lineTo(cx-tw*.07, basis); ctx.lineTo(cx-tw*.07, basis-st); ctx.lineTo(cx-tw*.50, basis-st);
-  ctx.lineTo(cx-tw*.20, y2); ctx.lineTo(cx-tw*.40, y2); ctx.lineTo(cx-tw*.14, y1); ctx.lineTo(cx-tw*.28, y1); ctx.closePath();
+// ---- Zeichnen ----
+function hintergrund() {
+  const iw = BW*s, ih = BH*s;
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+  const rr = x0 + iw, ru = y0 + ih;
+  // Seiten (breite Fenster): ruhiger, abgedunkelter Verlauf, die Szene steht wie eine Karte in der Mitte
+  if (x0 > 1) {
+    ctx.drawImage(rand.mitte, 0, 0, 1, 24, 0, 0, W, H);
+    ctx.fillStyle = "rgba(6,12,34,.55)"; ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.shadowColor = "rgba(0,0,0,.6)"; ctx.shadowBlur = 40; ctx.fillStyle = "#000"; ctx.fillRect(x0, Math.max(0, y0), iw, Math.min(H, ru) - Math.max(0, y0)); ctx.restore();
+  }
+  // oben und unten (hohe Fenster)
+  const xa = Math.max(0, x0), xb = Math.min(W, rr);
+  if (y0 > 0) ctx.drawImage(rand.t, 0, 0, 24, 1, xa, 0, xb - xa, y0 + 1);
+  if (ru < H) ctx.drawImage(rand.b, 0, 0, 24, 1, xa, ru - 1, xb - xa, H - ru + 1);
+  ctx.drawImage(bildGruen, x0, y0, iw, ih);
 }
 
-function stern(x, y, r) {
-  const gl = ctx.createRadialGradient(x, y, 0, x, y, r*2.6); gl.addColorStop(0, "rgba(255,226,120,.55)"); gl.addColorStop(1, "rgba(255,226,120,0)");
-  ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(x, y, r*2.6, 0, 6.3); ctx.fill();
-  ctx.beginPath();
-  for (let i = 0; i < 10; i++) { const a = -Math.PI/2 + i*Math.PI/5, rr = i%2 ? r*.45 : r; ctx.lineTo(x+Math.cos(a)*rr, y+Math.sin(a)*rr); }
-  ctx.closePath(); ctx.fillStyle = "#f6cf55"; ctx.fill();
+function schneeFront(tt) {   // gibt zurück: y der Schneefront (Bildpunkte), und wie viele Schichten fertig sind
+  if (tt < T_START) return {front: SCHICHTEN[0], fertig: 0};
+  const rhythmus = T_SCHICHT + T_PAUSE, i = Math.min(3, Math.floor((tt - T_START)/rhythmus));
+  const p = klemme((tt - T_START - i*rhythmus)/T_SCHICHT, 0, 1);
+  const front = SCHICHTEN[i] + (SCHICHTEN[i+1] - SCHICHTEN[i])*weich(p);
+  return {front, fertig: i + (p >= 1 ? 1 : 0), t: tt - T_START - i*rhythmus - T_SCHICHT};
 }
 
-function kerze(k, jetzt) {
-  const cw = 6*k.s, ch = 15*k.s;
-  ctx.fillStyle = "#f5efe2"; ctx.fillRect(k.x - cw/2, k.y - ch, cw, ch);
-  ctx.fillStyle = "#c9bfa6"; ctx.fillRect(k.x - cw/2, k.y - ch, cw, 2);
-  const f = klemme(k.t/.6, 0, 1);
-  if (f <= 0) return;
-  const fl = .85 + .15*Math.sin(jetzt/90 + k.ph), fy = k.y - ch - 5*k.s*fl;
-  const gl = ctx.createRadialGradient(k.x, fy, 0, k.x, fy, 26*k.s); gl.addColorStop(0, `rgba(255,214,110,${.6*f})`); gl.addColorStop(1, "rgba(255,214,110,0)");
-  ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(k.x, fy, 26*k.s, 0, 6.3); ctx.fill();
-  ctx.fillStyle = `rgba(255,236,150,${f})`; ctx.beginPath(); ctx.ellipse(k.x, fy, 3.2*k.s*f, 6.5*k.s*fl*f, 0, 0, 6.3); ctx.fill();
-  ctx.fillStyle = `rgba(255,170,60,${f})`; ctx.beginPath(); ctx.ellipse(k.x, fy + 1.5*k.s, 1.8*k.s*f, 3.5*k.s*fl*f, 0, 0, 6.3); ctx.fill();
+function schneeBild(front) {   // verschneiter Baum von unten bis zur Front, weicher Rand
+  if (front >= BAUM.y1 || !tmp.width) return;
+  const k = bildSchnee.naturalWidth/BW, tw = tmp.width, th = tmp.height;
+  tctx.globalCompositeOperation = "source-over"; tctx.clearRect(0, 0, tw, th);
+  tctx.drawImage(bildSchnee, BAUM.x0*k, BAUM.y0*k, (BAUM.x1 - BAUM.x0)*k, (BAUM.y1 - BAUM.y0)*k, 0, 0, tw, th);
+  const fy = (front - BAUM.y0)*s*dpr, soft = 46*s*dpr;
+  const g = tctx.createLinearGradient(0, fy, 0, fy + soft); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,1)");
+  tctx.globalCompositeOperation = "destination-in"; tctx.fillStyle = g; tctx.fillRect(0, 0, tw, th);
+  ctx.drawImage(tmp, X(BAUM.x0), Y(BAUM.y0), tw/dpr, th/dpr);
 }
 
-function schnecke(jetzt, laeuft) {
-  const {S, E} = L, ang = Math.atan2(E.y - S.y, E.x - S.x), len = Math.hypot(E.x - S.x, E.y - S.y);
-  // Stütze unter der Schnecke
-  const px = S.x + (E.x - S.x)*.62, py = S.y + (E.y - S.y)*.62;
-  ctx.strokeStyle = "#51698a"; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px, L.boden); ctx.stroke();
-  ctx.save(); ctx.translate(S.x, S.y); ctx.rotate(ang);
-  ctx.fillStyle = "#7a8fae"; ctx.strokeStyle = "#3f5373"; ctx.lineWidth = 2;
-  ctx.fillRect(0, -8, len, 16); ctx.strokeRect(0, -8, len, 16);
-  ctx.strokeStyle = "rgba(230,238,250,.75)"; ctx.lineWidth = 2.5;
-  const off = laeuft ? (jetzt/1000 * len/DURCHLAUF_SCHNECKE_S) % 14 : 0;   // Gang der Schnecke läuft mit dem Produkt
-  for (let x = off; x < len - 6; x += 14) { ctx.beginPath(); ctx.moveTo(x, -6); ctx.lineTo(x + 6, 6); ctx.stroke(); }
-  ctx.fillStyle = "#3f5373"; ctx.fillRect(-16, -11, 18, 22);          // Antriebsmotor
+function flammen(jetzt, tt, fertig) {
+  const rhythmus = T_SCHICHT + T_PAUSE;
+  ctx.save(); ctx.globalCompositeOperation = "lighter";
+  for (const k of kerzen) {
+    if (k.stufe >= fertig) continue;
+    const an = T_START + (k.stufe + 1)*rhythmus - T_PAUSE;                    // Schicht ist fertig, jetzt zündet die Kerze
+    const f = klemme((tt - an - k.ph*.05)/.7, 0, 1); if (f <= 0) continue;
+    const fl = .85 + .15*Math.sin(jetzt/90 + k.ph), x = X(k.x), y = Y(k.y) - 4*s;
+    const gl = ctx.createRadialGradient(x, y, 0, x, y, 34*s); gl.addColorStop(0, `rgba(255,190,90,${.55*f})`); gl.addColorStop(1, "rgba(255,170,60,0)");
+    ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(x, y, 34*s, 0, 6.3); ctx.fill();
+    ctx.fillStyle = `rgba(255,236,150,${f})`; ctx.beginPath(); ctx.ellipse(x, y - 3*s, 3.4*s*f, 8*s*fl*f, 0, 0, 6.3); ctx.fill();
+    ctx.fillStyle = `rgba(255,170,60,${f})`; ctx.beginPath(); ctx.ellipse(x, y - 1*s, 2*s*f, 4.4*s*fl*f, 0, 0, 6.3); ctx.fill();
+  }
   ctx.restore();
-  // Auslaufstutzen am oberen Ende
-  ctx.fillStyle = "#5d7291"; ctx.beginPath(); ctx.moveTo(E.x-7, E.y+3); ctx.lineTo(E.x+13, E.y+3); ctx.lineTo(E.x+8, E.y+16); ctx.lineTo(E.x+2, E.y+16); ctx.closePath(); ctx.fill();
 }
 
-function initMix() {
-  mix.length = 0;
-  for (let i = 0; i < 420; i++) {
-    const t = Math.random()*6.283, rho = .2 + Math.random()*.8;
-    mix.push({t, rho, w: .8 + Math.random()*.8, gelb: Math.cos(t) < 0});   // links gelb, rechts grün
+function stern(jetzt, tt, fertig) {
+  const t = fertig >= 4 ? klemme((tt - (T_START + 4*(T_SCHICHT + T_PAUSE) - T_PAUSE))/.8, 0, 1) : 0;
+  if (t <= 0) return;
+  const r = (70 + 12*Math.sin(jetzt/400))*s*t, x = X(STERN.x), y = Y(STERN.y);
+  ctx.save(); ctx.globalCompositeOperation = "lighter";
+  const gl = ctx.createRadialGradient(x, y, 0, x, y, r); gl.addColorStop(0, "rgba(255,226,120,.6)"); gl.addColorStop(1, "rgba(255,226,120,0)");
+  ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.3); ctx.fill(); ctx.restore();
+}
+
+function mischer(dt, tt, laeuft) {
+  const fuell = klemme((tt - .6)/T_BIGBAG, 0, 1), sp = SPALT, bh = sp.y1 - sp.y0, bw = sp.x1 - sp.x0;
+  const spiegel = sp.y1 - 40*weich(fuell);                      // Oberfläche des Pulvers im Trog
+  // Strahl aus den Stutzen, solange die Big Bags leerlaufen
+  if (tt > .6 && fuell < 1) {
+    for (const st of STUTZEN) {
+      ctx.fillStyle = st.gelb ? "rgba(241,213,110,.9)" : "rgba(79,191,106,.9)";
+      ctx.fillRect(X(st.x - 3), Y(st.y), 6*s, (spiegel - st.y)*s);
+      for (let i = 0; i < 2; i++) strom.push({x: st.x + (Math.random()-.5)*8, y: st.y + Math.random()*20, v: 60 + Math.random()*80, r: 1.2 + Math.random()*1.2, gelb: st.gelb});
+    }
   }
-}
-initMix();
-const rund = v => Math.sign(v) * Math.pow(Math.abs(v), .6);
-
-function grossSaecke() {
-  const {mcx, mw, mixTop, top2, boden} = L, x0 = mcx - mw/2, x1 = mcx + mw/2;
-  const stand = 1 - mixFuell;                       // 1 = voll, 0 = leer
-  const yb = top2 + 16, ende = mixTop - 10, body = (ende - yb)*.8, bwid = mw*.44;
-  // Gestell mit Querbalken
-  ctx.strokeStyle = "#51698a"; ctx.lineWidth = 4;
-  for (const x of [x0 - 4, x1 + 4]) { ctx.beginPath(); ctx.moveTo(x, top2); ctx.lineTo(x, boden); ctx.stroke(); }
-  ctx.beginPath(); ctx.moveTo(x0 - 8, top2); ctx.lineTo(x1 + 8, top2); ctx.stroke();
-  const saecke = [[mcx - mw*.25, "#efe3a6", "#e8c93f"], [mcx + mw*.25, "#bfe3c7", "#3fae5c"]];
-  for (const [cx, hell, voll] of saecke) {
-    const oben = bwid*(.55 + .45*stand)/2, unten = bwid/2;
-    // Aufhängeschlaufen
-    ctx.strokeStyle = "#3f5373"; ctx.lineWidth = 2;
-    for (const sg of [-1, 1]) { ctx.beginPath(); ctx.moveTo(cx + sg*oben, yb); ctx.lineTo(cx + sg*oben*.7, top2); ctx.stroke(); }
-    // Auslaufstutzen
-    ctx.fillStyle = hell; ctx.strokeStyle = "#51698a"; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(cx - unten*.45, yb + body - 1); ctx.lineTo(cx + unten*.45, yb + body - 1);
-    ctx.lineTo(cx + unten*.2, ende); ctx.lineTo(cx - unten*.2, ende); ctx.closePath(); ctx.fill(); ctx.stroke();
-    // Sack: Gewebe, darin das Pulver, das nach unten absinkt
-    const sack = () => { ctx.beginPath(); ctx.moveTo(cx - oben, yb); ctx.lineTo(cx + oben, yb); ctx.lineTo(cx + unten, yb + body); ctx.lineTo(cx - unten, yb + body); ctx.closePath(); };
-    sack(); ctx.fillStyle = hell; ctx.fill();
-    ctx.save(); sack(); ctx.clip();
-    const ebene = yb + body - body*stand;
-    ctx.fillStyle = voll; ctx.fillRect(cx - unten, ebene, unten*2, yb + body - ebene);
-    ctx.restore();
-    sack(); ctx.strokeStyle = "#51698a"; ctx.lineWidth = 2; ctx.stroke();
-    ctx.strokeStyle = "rgba(81,105,138,.45)"; ctx.lineWidth = 1;       // Nähte
-    ctx.beginPath(); ctx.moveTo(cx - oben*.5, yb); ctx.lineTo(cx - unten*.5, yb + body); ctx.moveTo(cx + oben*.5, yb); ctx.lineTo(cx + unten*.5, yb + body); ctx.stroke();
+  for (let i = strom.length - 1; i >= 0; i--) {
+    const p = strom[i]; p.v += 500*dt; p.y += p.v*dt;
+    if (p.y >= spiegel || fuell >= 1) { strom.splice(i, 1); continue; }
+    ctx.fillStyle = p.gelb ? "#f6de7e" : "#5fd27c"; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), p.r*s, 0, 6.3); ctx.fill();
   }
-}
-
-function mischer(jetzt, laeuft, dt) {
-  const {mcx, mw, mh, mixTop, mixBottom, boden} = L, x0 = mcx - mw/2, x1 = mcx + mw/2;
-  const flaeche = mixTop + mh*.45, welle = mixTop + mh*.55;
-  // Silo über dem Mischer mit Füßen hinter dem Mischer
-  grossSaecke();
-  ctx.fillStyle = "#3f5373"; ctx.fillRect(x0 + 8, mixBottom - 2, 12, 16); ctx.fillRect(x1 - 20, mixBottom - 2, 12, 16);
-  // liegender Trog: Rechteck mit leicht gerundeten unteren Ecken
-  const rr = mh*.16;
-  const wanne = () => { ctx.beginPath(); ctx.moveTo(x0, mixTop); ctx.lineTo(x0, mixBottom - rr);
-    ctx.quadraticCurveTo(x0, mixBottom, x0 + rr, mixBottom); ctx.lineTo(x1 - rr, mixBottom);
-    ctx.quadraticCurveTo(x1, mixBottom, x1, mixBottom - rr); ctx.lineTo(x1, mixTop); ctx.closePath(); };
-  wanne(); ctx.fillStyle = "#6d83a3"; ctx.fill(); ctx.strokeStyle = "#3f5373"; ctx.lineWidth = 2.5; ctx.stroke();
-  ctx.save(); wanne(); ctx.clip();
-  ctx.fillStyle = "#33445f"; ctx.fillRect(x0, mixTop, mw, mh);
-  // Pulver: oben nach rechts, unten nach links (Umwälzung im ganzen Trog)
-  ctx.save();
-  const hoehe = (mixBottom - flaeche)*mixFuell;
-  ctx.beginPath(); ctx.rect(x0, mixBottom - hoehe, mw, hoehe + 2); ctx.clip();
-  const r = Math.max(1.8, mw*.021), A = mw/2 - 5, B = (mixBottom - flaeche)/2 - 3, cy = flaeche + (mixBottom - flaeche)/2;
+  if (fuell <= 0) return;
+  // Pulver im Trog: füllt von unten, dann wird umgewälzt (oben nach rechts, unten nach links)
+  ctx.save(); ctx.beginPath(); ctx.rect(X(sp.x0), Y(spiegel - 1), bw*s, (sp.y1 - spiegel + 2)*s); ctx.clip();
+  ctx.fillStyle = "rgba(70,55,20,.55)"; ctx.fillRect(X(sp.x0), Y(spiegel), bw*s, (sp.y1 - spiegel)*s);
+  const A = bw/2 - 6, B = (sp.y1 - spiegel)/2 - 2, cx = (sp.x0 + sp.x1)/2, cy = spiegel + (sp.y1 - spiegel)/2, r = 2.5*s;
   for (const p of mix) {
-    if (laeuft) p.t += p.w*dt;
+    if (laeuft) p.t += p.w*dt*1.15;
     ctx.fillStyle = p.gelb ? "#f1d56e" : "#4fbf6a";
-    ctx.beginPath(); ctx.arc(mcx + A*p.rho*rund(Math.cos(p.t)), cy + B*p.rho*rund(Math.sin(p.t)), r, 0, 6.3); ctx.fill();
+    ctx.beginPath(); ctx.arc(X(cx + A*p.rho*rund(Math.cos(p.t))), Y(cy + B*p.rho*rund(Math.sin(p.t))), r, 0, 6.3); ctx.fill();
   }
   ctx.restore();
-  // Welle mit zwei gegenläufigen Bändern (Doppelband-Mischer, Seitenansicht)
-  const k = 6.283/(mw/3.2), R = mh*.38, lw = Math.max(2.5, mw*.026);
-  ctx.lineCap = "round"; ctx.lineJoin = "round";
-  const band = (rad, vz, farbe) => {
-    ctx.beginPath();
-    for (let x = x0 + 3; x <= x1 - 3; x += 3) { const y = welle + rad*Math.cos(k*(x - x0)*vz - mischWinkel); x === x0 + 3 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
-    ctx.strokeStyle = "#2a3a55"; ctx.lineWidth = lw + 2.5; ctx.stroke();
-    ctx.strokeStyle = farbe; ctx.lineWidth = lw; ctx.stroke();
-  };
-  ctx.strokeStyle = "#b9c8de"; ctx.lineWidth = Math.max(1.5, mw*.014);   // Streben von der Welle zum äußeren Band
-  for (let x = x0 + mw/6.4; x < x1; x += mw/3.2) { ctx.beginPath(); ctx.moveTo(x, welle); ctx.lineTo(x, welle + R*Math.cos(k*(x - x0) - mischWinkel)); ctx.stroke(); }
-  band(R, 1, "#dfe8f5");
-  band(R*.8, -1, "#b4c4dc");
-  ctx.strokeStyle = "#dfe8f5"; ctx.lineWidth = Math.max(3, mw*.032); ctx.beginPath(); ctx.moveTo(x0 + 2, welle); ctx.lineTo(x1 - 2, welle); ctx.stroke();
-  ctx.restore(); ctx.lineCap = "butt";
-  // Rand oben und Motor
-  ctx.fillStyle = "#9fb2cf"; ctx.fillRect(x0 - 3, mixTop - 4, mw + 6, 6); ctx.strokeStyle = "#3f5373"; ctx.lineWidth = 1.5; ctx.strokeRect(x0 - 3, mixTop - 4, mw + 6, 6);
-  ctx.fillStyle = "#3f5373"; ctx.fillRect(x0 - 12, welle - 10, 12, 20);
-  if (laeuft) { ctx.fillStyle = "#6fcf7a"; ctx.beginPath(); ctx.arc(x0 - 6, welle, 2.5, 0, 6.3); ctx.fill(); }
 }
 
-let letzte = performance.now();
-function bild(jetzt) {
-  const dt = Math.min((jetzt-letzte)/1000, .05); letzte = jetzt;
-  const rieselt = zustand === "rieselt", mischt = zustand !== "bereit";
-  const g = ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,"#1a2745"); g.addColorStop(.6,"#35527f"); g.addColorStop(1,"#6d8cb5");
-  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
-  ctx.fillStyle = "#e9f0f8"; ctx.fillRect(0, L.boden, W, H-L.boden);
-  ctx.fillStyle = "#cfdceb"; ctx.fillRect(0, L.boden, W, 5);
-
-  // Hauptsilo mit Füßen und Füllstandsanzeige
-  fuesse(L.sx, L.top + L.bh, L.bw, L.boden);
-  silo(L.sx, L.top, L.bw, L.bh, L.kh, "#aebfd6", "#51698a");
-  const gx = L.sx + L.bw*.22, gy = L.top + 10, gh = L.bh - 20, stand = 1 - fortschritt*.85;
-  ctx.fillStyle = "#2f3f5a"; ctx.fillRect(gx, gy, 10, gh);
-  ctx.fillStyle = "#e8c98d"; ctx.fillRect(gx, gy + gh*(1-stand), 10, gh*stand);
-  ctx.strokeStyle = "#51698a"; ctx.lineWidth = 1.5; ctx.strokeRect(gx, gy, 10, gh);
-  // Auslauf vom Silo in die Schnecke
-  ctx.fillStyle = "#5d7291"; ctx.fillRect(L.sx - 5, L.top + L.bh + L.kh, 10, Math.max(0, L.S.y - (L.top + L.bh + L.kh)));
-  schnecke(jetzt, rieselt);
-
-  // Baum als Füllform
-  ctx.save(); baum(L.tx, L.boden, L.th, L.tw);
-  ctx.fillStyle = "rgba(255,255,255,.10)"; ctx.fill(); ctx.clip();
-  const spiegel = L.boden - L.th*fortschritt;
-  ctx.fillStyle = "#e8c98d"; ctx.fillRect(0, spiegel, W, L.boden - spiegel + 2);
-  ctx.fillStyle = "rgba(120,80,30,.35)";
-  for (let i=0;i<70;i++){ const px=(i*53%97)/97*L.tw + L.tx-L.tw/2, py=spiegel+((i*37%89)/89)*(L.boden-spiegel); ctx.fillRect(px,py,2,2); }
-  ctx.restore();
-  ctx.save(); baum(L.tx, L.boden, L.th, L.tw); ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
-  for (const k of kerzen) { k.t = fortschritt >= k.thr - 1e-6 ? k.t + dt : 0; kerze(k, jetzt); }
-  if (fortschritt >= 1) stern(L.tx, L.apexY - L.R*.7, L.R);
-
-  // Mischer mit Silo darüber
-  mischWinkel += dt * (mixFuell >= 1 ? (rieselt ? 4 : 3) : 0);
-  mischer(jetzt, mischt && mixFuell >= 1, dt);
-
-  // Produkt: Schnecke -> Baum
-  if (rieselt) {
-    if (jetzt - startZeit > 3300) fortschritt = Math.min(1, fortschritt + dt/DAUER_BEFUELLEN_S);
-    for (let n = Math.round(dt*110); n > 0; n--) rohr.push({ph: 0, y: L.top + L.bh + L.kh, u: 0, off: (Math.random()-.5)*10});
-    mixFuell = Math.min(1, mixFuell + dt/4.5);
-    if (mixFuell < 1) for (let i=0;i<4;i++) {
-      const links = i % 2 === 0;
-      strom2.push({x:L.mcx + (links ? -1 : 1)*L.mw*.25 + (Math.random()-.5)*L.mw*.05, y:L.mixTop - 10, v:30+Math.random()*40, r:1.3+Math.random()*1.2, gelb: links});
-    }
-    if (fortschritt >= 1) fertigMachen();
+function kornAusSchnecke(dt, an) {
+  if (an) for (let n = Math.round(dt*90); n > 0; n--) korn.push({x: AUSLAUF.x + (Math.random()-.5)*7, y: AUSLAUF.y, v: 30 + Math.random()*50, r: 1.3 + Math.random()*1.4, ende: SPITZE_Y + 25 + Math.random()*45});
+  ctx.fillStyle = "#f3e2b0";
+  for (let i = korn.length - 1; i >= 0; i--) {
+    const p = korn[i]; p.v += 700*dt; p.y += p.v*dt;
+    if (p.y >= p.ende) { korn.splice(i, 1); continue; }
+    ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), p.r*s, 0, 6.3); ctx.fill();
   }
-  // Produkt im Auslauf und in der Schnecke
-  const dx = L.E.x - L.S.x, dy = L.E.y - L.S.y, tl = Math.hypot(dx, dy), nx = -dy/tl, ny = dx/tl;
-  ctx.fillStyle = "#e8c98d";
-  for (let i = rohr.length - 1; i >= 0; i--) {
-    const p = rohr[i];
-    if (p.ph === 0) {
-      p.y += 140*dt;
-      if (p.y < L.S.y) { ctx.beginPath(); ctx.arc(L.sx + p.off*.35, p.y, 1.8, 0, 6.3); ctx.fill(); continue; }
-      p.ph = 1; p.u = 0;
-    }
-    p.u += dt/DURCHLAUF_SCHNECKE_S;
-    if (p.u >= 1) { korn.push({x:L.E.x + 5 + (Math.random()-.5)*5, y:L.E.y + 16, v:30+Math.random()*40, r:1.4+Math.random()*1.4}); rohr.splice(i, 1); continue; }
-    ctx.beginPath(); ctx.arc(L.S.x + dx*p.u + nx*p.off*.55, L.S.y + dy*p.u + ny*p.off*.55, 2, 0, 6.3); ctx.fill();
-  }
-  ctx.fillStyle = "#e8c98d";
-  for (let i=korn.length-1;i>=0;i--) {
-    const p = korn[i]; p.v += 900*dt; p.y += p.v*dt;
-    if (p.y >= Math.max(L.E.y + 16, L.boden - L.th*fortschritt)) { korn.splice(i,1); continue; }
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.3); ctx.fill();
-  }
-  for (let i=strom2.length-1;i>=0;i--) {
-    const p = strom2[i]; p.v += 900*dt; p.y += p.v*dt;
-    if (p.y >= L.mixBottom - (L.mixBottom - (L.mixTop + L.mh*.45))*mixFuell) { strom2.splice(i,1); continue; }
-    ctx.fillStyle = p.gelb ? "#f1d56e" : "#4fbf6a";
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.3); ctx.fill();
-  }
+}
 
-  // Schnee
-  // kleine Schneekristalle: sechs Arme, größere mit Zweigen, drehen sich langsam
+function schnee(jetzt, dt) {   // fallende Schneekristalle über der ganzen Seite
   ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 1.1; ctx.lineCap = "round"; ctx.beginPath();
   for (const f of flocken) {
     f.y += f.v*dt; f.x += Math.sin(jetzt/1500 + f.d)*.006*dt*10; f.a += f.s*dt*.5;
     if (f.y > 1) { f.y = -.02; f.x = Math.random(); }
     const x = f.x*W, y = f.y*H, l = 1.8 + f.r*1.1;
     for (let k = 0; k < 3; k++) {
-      const a = f.a + k*Math.PI/3, c = Math.cos(a)*l, s = Math.sin(a)*l;
-      ctx.moveTo(x - c, y - s); ctx.lineTo(x + c, y + s);
+      const a = f.a + k*Math.PI/3, c = Math.cos(a)*l, sn = Math.sin(a)*l;
+      ctx.moveTo(x - c, y - sn); ctx.lineTo(x + c, y + sn);
       if (f.r > 1.8) for (const sg of [-1, 1]) {
-        const bx = x + sg*c*.55, by = y + sg*s*.55, b = l*.35;
+        const bx = x + sg*c*.55, by = y + sg*sn*.55, b = l*.35;
         ctx.moveTo(bx, by); ctx.lineTo(bx + Math.cos(a + .9)*b*sg, by + Math.sin(a + .9)*b*sg);
         ctx.moveTo(bx, by); ctx.lineTo(bx + Math.cos(a - .9)*b*sg, by + Math.sin(a - .9)*b*sg);
       }
     }
   }
   ctx.stroke(); ctx.lineCap = "butt";
+}
+
+let letzte = performance.now();
+function bild(jetzt) {
+  const dt = Math.min((jetzt - letzte)/1000, .05); letzte = jetzt;
+  ctx.fillStyle = "#0b1b4a"; ctx.fillRect(0, 0, W, H);
+  if (rand) {
+    const tt = zustand === "bereit" ? 0 : (jetzt - startZeit)/1000;
+    const sf = schneeFront(tt);
+    hintergrund();
+    schneeBild(zustand === "bereit" ? BAUM.y1 : sf.front);
+    flammen(jetzt, tt, zustand === "bereit" ? 0 : sf.fertig);
+    stern(jetzt, tt, zustand === "bereit" ? 0 : sf.fertig);
+    mischer(dt, tt, zustand !== "bereit" && tt > .6 + T_BIGBAG);
+    kornAusSchnecke(dt, zustand === "rieselt" && tt > .3);
+    if (zustand === "rieselt" && sf.fertig >= 4 && tt >= T_START + 4*(T_SCHICHT + T_PAUSE) + .6) fertigMachen();
+  }
+  schnee(jetzt, dt);
   requestAnimationFrame(bild);
 }
 requestAnimationFrame(bild);
@@ -429,9 +347,10 @@ function musikLeiser(leise) {
 }
 el("stimme").addEventListener("ended", () => musikLeiser(false));
 
+
 function los() {
   if (zustand !== "bereit") return;
-  zustand = "rieselt"; fortschritt = 0; korn.length = 0; strom2.length = 0; rohr.length = 0; initMix(); mixFuell = 0; startZeit = performance.now();
+  zustand = "rieselt"; korn.length = 0; strom.length = 0; initMix(); startZeit = performance.now();
   el("hinweis").style.display = "none";
   // Ton darf erst nach einem Klick starten
   audioStarten();
@@ -449,14 +368,15 @@ function fertigMachen() {
   if (tonAn) el("stimme").play().catch(()=>{});
 }
 function nochmal() {
-  zustand = "bereit"; fortschritt = 0; korn.length = 0; strom2.length = 0; rohr.length = 0; initMix(); mixFuell = 0;
+  zustand = "bereit"; korn.length = 0; strom.length = 0; initMix();
   el("gruss").classList.remove("an"); el("figur").classList.remove("an"); el("titel").classList.remove("an");
   el("clip").pause(); el("stimme").pause(); el("musik").pause(); musikLeiser(false);
   el("hinweis").style.display = "";
 }
 el("start").addEventListener("click", los);
 cv.addEventListener("click", e => {
-  if (Math.abs(e.clientX - L.sx) < L.bw/2 + 10 && e.clientY > L.top - 20 && e.clientY < L.boden) los();
+  const bx = (e.clientX - x0)/s, by = (e.clientY - y0)/s;   // Tippen aufs Silo startet auch
+  if (bx > 10 && bx < 285 && by > 280 && by < 1190) los();
 });
 el("nochmal").addEventListener("click", nochmal);
 el("ton").addEventListener("click", () => {
