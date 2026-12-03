@@ -99,6 +99,7 @@ const T_BIGBAG = 4.5;       // so lange laufen die Big Bags leer
 // --------------------------------------
 // Alle Positionen sind Bildpunkte im Szenenbild (941 x 1672), nicht Bildschirmpunkte.
 const BW = 941, BH = 1672;
+const KARTE_MAX = location.search.includes("video") ? 99999 : 480;   // ?video = Aufnahme für das LinkedIn-Video (video_bauen.py)
 const AUSLAUF = {x: 546, y: 580};                    // Auslauf der Förderschnecke über dem Baum
 const SPITZE_Y = 640, BODEN_Y = 1195;                // Baumspitze, Boden
 const FRONT_UNTEN = 1215, FRONT_OBEN = 636;          // Schneefront wandert von unten nach oben
@@ -163,7 +164,7 @@ function layout() {
   // Boden der Szene liegt über dem Textblock unten, damit sich beides nie überlappt
   for (let durchgang = 0; durchgang < 3; durchgang++) {   // Textbreite hängt von der Bildbreite ab, Bildgröße von der Texthöhe
     const frei = H - el("gruss").offsetHeight - 6;
-    s = Math.max(.15, Math.min(W/BW, 480/BW, (frei - 90)/(BODEN_Y - 270)));     // Karte höchstens 480 breit
+    s = Math.max(.15, Math.min(W/BW, KARTE_MAX/BW, (frei - 90)/(BODEN_Y - 270)));     // Karte höchstens 480 breit (Videoaufnahme: volle Breite)
     x0 = (W - BW*s)/2; y0 = frei - BODEN_Y*s;
     const rd = Math.max(0, Math.min(x0, (W - 360)/2));                          // Text nie schmaler als 360
     el("gruss").style.left = el("gruss").style.right = rd + "px";
@@ -179,7 +180,10 @@ function titelLayout() {   // Titel links oben im Bild, Clip rechts oben im Bild
   const figB = Math.min(Math.max(92, W*.22), 130), randL = Math.max(0, x0), randR = Math.max(0, W - (x0 + BW*s));
   const breite = BW*s - 32 - figB - 24, hoehe = Math.max(40, Y(270) - 28);
   el("titel").style.left = (randL + 16) + "px";
-  el("titel").style.fontSize = Math.max(18, Math.min(breite/5.6, hoehe/2.1, 60)) + "px";
+  const fs = Math.max(18, Math.min(breite/5.6, hoehe/2.1, 60));
+  el("titel").style.fontSize = fs + "px";
+  const ist = el("titel").offsetWidth;   // Schreibschrift ist je nach Gerät unterschiedlich breit: bei Bedarf kleiner, damit der Titel nie unter den Clip läuft
+  if (ist > breite) el("titel").style.fontSize = Math.max(14, fs*breite/ist) + "px";
   el("figur").style.right = Math.max(12, randR + 12) + "px";
 }
 addEventListener("resize", layout); titelBauen(); layout();
