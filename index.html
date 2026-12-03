@@ -94,15 +94,14 @@ const MAIL_ADRESSE = "mail@mt-schuettgut.de";   // Adresse für den Rückgruß-K
 const MAIL_BETREFF = "Weihnachtsgruß zurück";
 const MAIL_TEXT = "Guten Tag Herr Täufert,\n\nvielen Dank für Ihren Weihnachtsgruß. Ich wünsche Ihnen ebenfalls frohe Festtage und einen guten Start ins neue Jahr.\n\nBeste Grüße";
 const T_START = 1.2;        // Sekunden, bis die erste Schneeschicht beginnt (Korn fällt vorher aus der Schnecke)
-const T_SCHICHT = 1.7;      // so lange deckt eine Schneeschicht den Baum zu
-const T_PAUSE = .55;        // Pause nach jeder Schicht (dann gehen die Kerzen an)
+const T_SCHNEE = 9;         // so lange dauert es, bis der Schnee den ganzen Baum bedeckt (gleichmäßig von unten nach oben)
 const T_BIGBAG = 4.5;       // so lange laufen die Big Bags leer
 // --------------------------------------
 // Alle Positionen sind Bildpunkte im Szenenbild (941 x 1672), nicht Bildschirmpunkte.
 const BW = 941, BH = 1672;
 const AUSLAUF = {x: 546, y: 580};                    // Auslauf der Förderschnecke über dem Baum
 const SPITZE_Y = 640, BODEN_Y = 1195;                // Baumspitze, Boden
-const SCHICHTEN = [1215, 1030, 900, 780, 636];       // Schneefront: von unten nach oben, 4 Schichten
+const FRONT_UNTEN = 1215, FRONT_OBEN = 636;          // Schneefront wandert von unten nach oben
 const BAUM = {x0: 290, x1: 770, y0: 620, y1: 1215};  // Ausschnitt, in dem Gruen gegen Schnee überblendet wird
 const STERN = {x: 529, y: 620};
 const SPALT = {x0: 674, x1: 908, y0: 820, y1: 886};  // sichtbares Innere des Mischer-Trogs
@@ -119,10 +118,11 @@ const weich = v => v*v*(3 - 2*v);
 const rund = v => Math.sign(v) * Math.pow(Math.abs(v), .6);
 let W, H, dpr = 1, s = 1, x0 = 0, y0 = 0;     // s = Bildschirmpunkte je Bildpunkt, (x0,y0) = linke obere Ecke des Bildes
 let zustand = "bereit";                        // bereit -> rieselt -> fertig
-let startZeit = 0, tonAn = true;
+let startZeit = 0, tonAn = true, mischWinkel = 0;
 const korn = [], strom = [], mix = [];
 const flocken = Array.from({length: 220}, () => ({x:Math.random(), y:Math.random(), r:1+Math.random()*2.4, v:.0125+Math.random()*.0275, d:Math.random()*6, a:Math.random()*6.28, s:(Math.random()-.5)*.6}));
-const kerzen = KERZEN_ROH.map(([x, y]) => ({x, y, stufe: y > SCHICHTEN[1] ? 0 : y > SCHICHTEN[2] ? 1 : y > SCHICHTEN[3] ? 2 : 3, ph: Math.random()*6}));
+const kerzen = KERZEN_ROH.map(([x, y]) => ({x, y, ph: Math.random()*6}));
+const zeitFront = y => T_START + (FRONT_UNTEN - y)/(FRONT_UNTEN - FRONT_OBEN)*T_SCHNEE;   // Zeitpunkt, zu dem die Schneefront die Höhe y erreicht
 const X = x => x0 + x*s, Y = y => y0 + y*s;
 
 // ---- Bilder ----
@@ -146,9 +146,10 @@ function randBauen() {   // Ränder: Randstreifen des Bildes, stark verkleinert 
 // ---- Mischer ----
 function initMix() {
   mix.length = 0;
-  for (let i = 0; i < 620; i++) {
+  for (let i = 0; i < 1500; i++) {
     const t = Math.random()*6.283, rho = .15 + Math.random()*.85;
-    mix.push({t, rho, w: .8 + Math.random()*.8, gelb: Math.cos(t) < 0, u: Math.random(), v: Math.random()});   // links gelb, rechts grün
+    const gelb = Math.cos(t) < 0, v = Math.random();   // links gelb, rechts grün, leichte Farbstreuung
+    mix.push({t, rho, w: .8 + Math.random()*.8, farbe: gelb ? (v < .7 ? "#f1d56e" : v < .9 ? "#d9bd5a" : "#f7e6a0") : (v < .7 ? "#4fbf6a" : v < .9 ? "#3a9a55" : "#7fd98f")});   // links gelb, rechts grün
   }
 }
 initMix();
@@ -202,12 +203,8 @@ function hintergrund() {
   ctx.drawImage(bildGruen, x0, y0, iw, ih);
 }
 
-function schneeFront(tt) {   // gibt zurück: y der Schneefront (Bildpunkte), und wie viele Schichten fertig sind
-  if (tt < T_START) return {front: SCHICHTEN[0], fertig: 0};
-  const rhythmus = T_SCHICHT + T_PAUSE, i = Math.min(3, Math.floor((tt - T_START)/rhythmus));
-  const p = klemme((tt - T_START - i*rhythmus)/T_SCHICHT, 0, 1);
-  const front = SCHICHTEN[i] + (SCHICHTEN[i+1] - SCHICHTEN[i])*weich(p);
-  return {front, fertig: i + (p >= 1 ? 1 : 0), t: tt - T_START - i*rhythmus - T_SCHICHT};
+function schneeFront(tt) {   // y der Schneefront in Bildpunkten, gleichmäßig von unten nach oben
+  return FRONT_UNTEN - (FRONT_UNTEN - FRONT_OBEN)*klemme((tt - T_START)/T_SCHNEE, 0, 1);
 }
 
 function schneeBild(front) {   // verschneiter Baum von unten bis zur Front, weicher Rand
@@ -221,13 +218,10 @@ function schneeBild(front) {   // verschneiter Baum von unten bis zur Front, wei
   ctx.drawImage(tmp, X(BAUM.x0), Y(BAUM.y0), tw/dpr, th/dpr);
 }
 
-function flammen(jetzt, tt, fertig) {
-  const rhythmus = T_SCHICHT + T_PAUSE;
+function flammen(jetzt, tt) {   // jede Kerze geht an, sobald der Schnee ihre Höhe erreicht hat
   ctx.save(); ctx.globalCompositeOperation = "lighter";
   for (const k of kerzen) {
-    if (k.stufe >= fertig) continue;
-    const an = T_START + (k.stufe + 1)*rhythmus - T_PAUSE;                    // Schicht ist fertig, jetzt zündet die Kerze
-    const f = klemme((tt - an - k.ph*.05)/.7, 0, 1); if (f <= 0) continue;
+    const f = klemme((tt - zeitFront(k.y + 8))/.7, 0, 1); if (f <= 0) continue;
     const fl = .85 + .15*Math.sin(jetzt/90 + k.ph), x = X(k.x), y = Y(k.y) - 4*s;
     const gl = ctx.createRadialGradient(x, y, 0, x, y, 34*s); gl.addColorStop(0, `rgba(255,190,90,${.55*f})`); gl.addColorStop(1, "rgba(255,170,60,0)");
     ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(x, y, 34*s, 0, 6.3); ctx.fill();
@@ -237,8 +231,8 @@ function flammen(jetzt, tt, fertig) {
   ctx.restore();
 }
 
-function stern(jetzt, tt, fertig) {
-  const t = fertig >= 4 ? klemme((tt - (T_START + 4*(T_SCHICHT + T_PAUSE) - T_PAUSE))/.8, 0, 1) : 0;
+function stern(jetzt, tt) {
+  const t = klemme((tt - (T_START + T_SCHNEE))/.8, 0, 1);
   if (t <= 0) return;
   const r = (70 + 12*Math.sin(jetzt/400))*s*t, x = X(STERN.x), y = Y(STERN.y);
   ctx.save(); ctx.globalCompositeOperation = "lighter";
@@ -247,6 +241,7 @@ function stern(jetzt, tt, fertig) {
 }
 
 function mischer(dt, tt, laeuft) {
+  if (laeuft) mischWinkel += dt*3;
   const fuell = klemme((tt - .6)/T_BIGBAG, 0, 1), sp = SPALT, bh = sp.y1 - sp.y0, bw = sp.x1 - sp.x0;
   const spiegel = sp.y1 - 40*weich(fuell);                      // Oberfläche des Pulvers im Trog
   // Strahl aus den Stutzen, solange die Big Bags leerlaufen
@@ -263,16 +258,37 @@ function mischer(dt, tt, laeuft) {
     ctx.fillStyle = p.gelb ? "#f6de7e" : "#5fd27c"; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), p.r*s, 0, 6.3); ctx.fill();
   }
   if (fuell <= 0) return;
-  // Pulver im Trog: füllt von unten, dann wird umgewälzt (oben nach rechts, unten nach links)
-  ctx.save(); ctx.beginPath(); ctx.rect(X(sp.x0), Y(spiegel - 1), bw*s, (sp.y1 - spiegel + 2)*s); ctx.clip();
-  ctx.fillStyle = "rgba(70,55,20,.55)"; ctx.fillRect(X(sp.x0), Y(spiegel), bw*s, (sp.y1 - spiegel)*s);
-  const A = bw/2 - 6, B = (sp.y1 - spiegel)/2 - 2, cx = (sp.x0 + sp.x1)/2, cy = spiegel + (sp.y1 - spiegel)/2, r = 2.5*s;
+  // Pulverbett: gewölbt, füllt von unten, danach wird umgewälzt (oben nach rechts, unten nach links, wie beim Mischer im Foto)
+  const bett = u => spiegel - 8*fuell*Math.pow(Math.sin(Math.PI*u), .8);        // Oberkante des Betts, u = 0..1 von links nach rechts
+  ctx.save(); ctx.beginPath(); ctx.rect(X(sp.x0), Y(sp.y0), bw*s, bh*s); ctx.clip();
+  if (laeuft) { const a = klemme((tt - (.6 + T_BIGBAG))/1.2, 0, 1);          // Trog-Innenraum abdunkeln: dahinter drehen sich jetzt die Bänder
+    const g = ctx.createLinearGradient(0, Y(sp.y0), 0, Y(sp.y1)); g.addColorStop(0, "#4a3a28"); g.addColorStop(1, "#26200f");
+    ctx.globalAlpha = a; ctx.fillStyle = g; ctx.fillRect(X(sp.x0), Y(sp.y0), bw*s, bh*s); ctx.globalAlpha = 1; }
+  ctx.beginPath(); ctx.moveTo(X(sp.x0), Y(sp.y1));
+  for (let i = 0; i <= 24; i++) { const u = i/24; ctx.lineTo(X(sp.x0 + bw*u), Y(bett(u))); }
+  ctx.lineTo(X(sp.x1), Y(sp.y1)); ctx.closePath(); ctx.fillStyle = "rgba(75,62,25,.9)"; ctx.fill(); ctx.clip();
+  const hoch = sp.y1 - (spiegel - 8*fuell), cx = (sp.x0 + sp.x1)/2, cy = sp.y1 - hoch/2, A = bw/2 - 4, B = hoch/2, r = 1.25*s;
   for (const p of mix) {
-    if (laeuft) p.t += p.w*dt*1.15;
-    ctx.fillStyle = p.gelb ? "#f1d56e" : "#4fbf6a";
-    ctx.beginPath(); ctx.arc(X(cx + A*p.rho*rund(Math.cos(p.t))), Y(cy + B*p.rho*rund(Math.sin(p.t))), r, 0, 6.3); ctx.fill();
+    if (laeuft) p.t += p.w*dt*1.1;
+    const c = Math.cos(p.t), sn = Math.sin(p.t);
+    ctx.fillStyle = p.farbe;
+    ctx.fillRect(X(cx + A*p.rho*rund(c)) - r, Y(cy + B*p.rho*rund(sn)) - r, 2*r, 2*r);
   }
   ctx.restore();
+  // Mischbänder (Doppelband): zwei gegenläufige Schraubenlinien um die Welle, laufen über das Bett
+  if (laeuft) {
+    const a = klemme((tt - (.6 + T_BIGBAG))/1.2, 0, 1), welle = sp.y0 + bh*.55, R = bh*.3, k = 6.283/(bw/3.2);
+    ctx.save(); ctx.beginPath(); ctx.rect(X(sp.x0), Y(sp.y0), bw*s, bh*s); ctx.clip(); ctx.globalAlpha = a; ctx.lineCap = "round";
+    const band = (rad, vz, hell) => {
+      ctx.beginPath();
+      for (let x = sp.x0 + 2; x <= sp.x1 - 2; x += 3) { const y = welle + rad*Math.cos(k*(x - sp.x0)*vz - mischWinkel); x === sp.x0 + 2 ? ctx.moveTo(X(x), Y(y)) : ctx.lineTo(X(x), Y(y)); }
+      ctx.strokeStyle = "#2a1f10"; ctx.lineWidth = 6.5*s; ctx.stroke();
+      ctx.strokeStyle = hell; ctx.lineWidth = 4*s; ctx.stroke();
+    };
+    band(R, 1, "#d9a35a"); band(R*.78, -1, "#b98443");
+    ctx.strokeStyle = "#8b8f98"; ctx.lineWidth = 4*s; ctx.beginPath(); ctx.moveTo(X(sp.x0), Y(welle)); ctx.lineTo(X(sp.x1), Y(welle)); ctx.stroke();
+    ctx.restore();
+  }
 }
 
 function kornAusSchnecke(dt, an) {
@@ -310,14 +326,12 @@ function bild(jetzt) {
   ctx.fillStyle = "#0b1b4a"; ctx.fillRect(0, 0, W, H);
   if (rand) {
     const tt = zustand === "bereit" ? 0 : (jetzt - startZeit)/1000;
-    const sf = schneeFront(tt);
     hintergrund();
-    schneeBild(zustand === "bereit" ? BAUM.y1 : sf.front);
-    flammen(jetzt, tt, zustand === "bereit" ? 0 : sf.fertig);
-    stern(jetzt, tt, zustand === "bereit" ? 0 : sf.fertig);
+    schneeBild(zustand === "bereit" ? BAUM.y1 : schneeFront(tt));
+    if (zustand !== "bereit") { flammen(jetzt, tt); stern(jetzt, tt); }
     mischer(dt, tt, zustand !== "bereit" && tt > .6 + T_BIGBAG);
     kornAusSchnecke(dt, zustand === "rieselt" && tt > .3);
-    if (zustand === "rieselt" && sf.fertig >= 4 && tt >= T_START + 4*(T_SCHICHT + T_PAUSE) + .6) fertigMachen();
+    if (zustand === "rieselt" && tt >= T_START + T_SCHNEE + .9) fertigMachen();
   }
   schnee(jetzt, dt);
   requestAnimationFrame(bild);
